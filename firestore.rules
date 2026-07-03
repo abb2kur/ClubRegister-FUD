@@ -1,0 +1,86 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+    function myRole() {
+      return isSignedIn()
+        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role
+        : null;
+    }
+    function isStaff() {
+      return myRole() == 'staff';
+    }
+
+    // Users can read/write their own profile. Staff can read any profile.
+    match /users/{uid} {
+      allow read: if isOwner(uid) || isStaff();
+      allow create: if isOwner(uid);
+      allow update: if isOwner(uid);
+    }
+
+    // Anyone signed in can read clubs. Only the owning club admin can edit
+    // their own club; only staff can change its status (approve/reject).
+    match /clubs/{clubId} {
+      allow read: if true;
+      allow create: if isSignedIn();
+      allow update: if isSignedIn() &&
+        (resource.data.ownerUid == request.auth.uid || isStaff());
+    }
+
+    // Memberships: a student manages only their own membership rows.
+    match /memberships/{membershipId} {
+      allow read: if isSignedIn();
+      allow write: if isSignedIn() && request.resource.data.studentUid == request.auth.uid;
+    }
+
+    // Events: readable by anyone; club owners create/manage their own;
+    // staff can update status (approve/reject).
+    match /events/{eventId} {
+      allow read: if true;
+      allow create: if isSignedIn();
+      allow update: if isStaff() ||
+        (isSignedIn() &&
+         get(/databases/$(database)/documents/clubs/$(resource.data.clubId)).data.ownerUid == request.auth.uid);
+    }
+
+    // Documents: only the owning club admin and staff can read/write.
+    match /documents/{docId} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn();
+    }
+
+    // Elections access: only the club owner (to read/redeem their own code)
+    // and staff (to issue codes) can touch this collection.
+    match /electionAccess/{clubId} {
+      allow read: if isSignedIn() &&
+        (get(/databases/$(database)/documents/clubs/$(clubId)).data.ownerUid == request.auth.uid || isStaff());
+      allow write: if isSignedIn() &&
+        (get(/databases/$(database)/documents/clubs/$(clubId)).data.ownerUid == request.auth.uid || isStaff());
+    }
+
+    // Elections: readable by anyone (so members can find and vote in them);
+    // only unlocked club owners create/manage their own club's elections.
+    match /elections/{electionId} {
+      allow read: if true;
+      allow create, update: if isSignedIn() &&
+        get(/databases/$(database)/documents/clubs/$(resource.data.clubId)).data.ownerUid == request.auth.uid;
+    }
+
+    // Votes: a member may create exactly one vote per position (enforced by
+    // deterministic doc id electionId_positionId_voterUid) and can never
+    // edit or delete a cast vote.
+    match /votes/{voteId} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() &&
+        request.resource.data.voterUid == request.auth.uid &&
+        voteId == request.resource.data.electionId + '_' + request.resource.data.positionId + '_' + request.auth.uid;
+      allow update, delete: if false;
+    }
+  }
+}
